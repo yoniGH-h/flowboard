@@ -127,6 +127,7 @@ npm run test:e2e             # Playwright: a full scenario + accessibility, star
 cd backend-express
 npm run test:permissions     # permission tests
 npm run test:planning        # recommendations, simulation and applying decisions
+npm run test:security        # password reset, refresh tokens, WIP limit under parallel requests (starts its own server)
 npm run test:transaction     # applying a decision is all-or-nothing (needs fresh demo data, not a running server)
 ```
 
@@ -151,7 +152,8 @@ There are also 403 and 404 pages, and an error boundary that catches crashes in 
 
 These are things I know about and would fix in a real product:
 
-- "Forgot password" returns the reset token in the server response instead of sending an email. I did this so the project runs locally without a mail service, but it means anyone who knows a user's email could reset their password. In a real system the token must only be sent by email.
+- There's no email service yet. In local development the "forgot password" link is written to the server log, and in production nothing is sent, so a user who forgot their password can't reset it there. The next step is to connect a real email service in `backend-express/src/utils/mailer.js`.
+- After a password reset the refresh tokens stop working right away, but an access token that was already issued keeps working until it expires (15 minutes by default, 12 hours in the Render demo).
 - Attachments are saved on the server's local disk (`backend-express/uploads`). With more than one server they should go to cloud storage.
 - Some state lives in the server's memory (rate limit counters, Socket.IO rooms, background timers). That's fine for one server, but running several servers would need Redis.
 - Voice / Zoom calls need Zoom Server-to-Server OAuth credentials in `backend-express/.env`. Until they're set, the call buttons just explain that calls aren't configured.

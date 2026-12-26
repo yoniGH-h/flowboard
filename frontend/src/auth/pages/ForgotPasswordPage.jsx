@@ -17,7 +17,6 @@ export function ForgotPasswordPage() {
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
   const [sent, setSent] = useState(false);
-  const [resetToken, setResetToken] = useState(null);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -28,9 +27,10 @@ export function ForgotPasswordPage() {
     }
     setLoading(true);
     try {
-      const result = await requestPasswordReset(email);
-      setResetToken(result.resetToken ?? null);
+      await requestPasswordReset(email);
       setSent(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to request a password reset.');
     } finally {
       setLoading(false);
     }
@@ -40,23 +40,13 @@ export function ForgotPasswordPage() {
     return (
       <AuthLayout title="Check your email" subtitle="">
         <Alert severity="success" sx={{ mb: 2 }}>
-          If an account exists for <strong>{email}</strong>, a password reset link has been sent.
+          If an account exists for <strong>{email}</strong>, you will receive a password reset link.
         </Alert>
-        {resetToken && (
+        {import.meta.env.DEV && (
           <Alert severity="info" sx={{ mb: 2 }}>
-            No email provider is configured for local development, so here is the reset link directly (see docs/security.md).
+            Local development: no email service is configured, so the reset link is written to the server log.
           </Alert>
         )}
-        <Button
-          component={RouterLink}
-          to={resetToken ? `/reset-password?token=${encodeURIComponent(resetToken)}` : '/reset-password'}
-          variant="outlined"
-          fullWidth
-          sx={{ mb: 1.5 }}
-          disabled={!resetToken}
-        >
-          Continue to reset password
-        </Button>
         <Link component={RouterLink} to="/sign-in" variant="body2">
           Back to sign in
         </Link>

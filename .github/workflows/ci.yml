@@ -37,6 +37,7 @@ jobs:
           npx --yes wait-on http://localhost:3000/api/health
           npm run test:permissions
           npm run test:planning
+          npm run test:security
         working-directory: backend-express
       # ביצוע החלטה הוא "הכל או כלום": דורש נתוני דמו טריים (הבדיקות שלמעלה שינו אותם).
       - run: node prisma/seed.js && npm run test:transaction

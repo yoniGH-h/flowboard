@@ -21,6 +21,7 @@ const context = new AsyncLocalStorage();
 
 // מריץ פונקציה בתוך טרנזקציה אחת: הכל נשמר או הכל מתבטל.
 export async function inTransaction(fn) {
+  if (context.getStore()) return fn(); // כבר בתוך טרנזקציה - מצטרפים אליה.
   const afterCommitQueue = [];
   const result = await client.$transaction((tx) => context.run({ tx, afterCommitQueue }, fn), {
     timeout: 20_000,

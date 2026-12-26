@@ -32,6 +32,7 @@ import { usersRouter } from './modules/users/users.routes.js';
 
 // אפליקציית Express המוכנה, עם כל ה-middleware והנתיבים.
 export const app = express();
+app.set('trust proxy', config.trustProxy);
 
 // ---------- middleware כללי (רץ על כל בקשה, בסדר הזה) ----------
 

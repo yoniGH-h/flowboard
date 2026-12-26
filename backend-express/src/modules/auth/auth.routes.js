@@ -61,9 +61,10 @@ const COOKIE_OPTIONS = {
   path: '/api/auth',
 };
 
-// שם את אסימון הרענון בעוגיית httpOnly.
-function setRefreshCookie(res, token) {
-  res.cookie(REFRESH_COOKIE, token, { ...COOKIE_OPTIONS, maxAge: 7 * 24 * 60 * 60 * 1000 });
+// שולח את אסימון הגישה בגוף התשובה, ואת אסימון הרענון רק בעוגיית httpOnly.
+function sendSession(res, { accessToken, refreshToken }, status = 200) {
+  res.cookie(REFRESH_COOKIE, refreshToken, { ...COOKIE_OPTIONS, maxAge: 7 * 24 * 60 * 60 * 1000 });
+  res.status(status).json({ accessToken });
 }
 
 // ---------- מגבלות קצב מחמירות לנתיבים שמנסים לפרוץ בניחוש ----------
@@ -92,24 +93,21 @@ const limit = (max) => {
 export const authRouter = Router();
 
 // הרשמה: יוצר ארגון חדש ואת המשתמש הראשון שלו כמנהל הארגון.
-authRouter.post('/sign-up', async (req, res) => {
+authRouter.post('/sign-up', limit(10), async (req, res) => {
   const tokens = await authService.signUp(parse(signUpSchema, req.body));
-  setRefreshCookie(res, tokens.refreshToken);
-  res.status(201).json(tokens);
+  sendSession(res, tokens, 201);
 });
 
 // הרשמה לארגון קיים כעובד.
-authRouter.post('/join-organization', async (req, res) => {
+authRouter.post('/join-organization', limit(10), async (req, res) => {
   const tokens = await authService.joinOrganization(parse(joinOrganizationSchema, req.body));
-  setRefreshCookie(res, tokens.refreshToken);
-  res.status(201).json(tokens);
+  sendSession(res, tokens, 201);
 });
 
 // כניסה: בודק סיסמה, מטפל בנעילה ומנפיק אסימונים.
 authRouter.post('/sign-in', limit(5), async (req, res) => {
   const tokens = await authService.signIn(parse(signInSchema, req.body));
-  setRefreshCookie(res, tokens.refreshToken);
-  res.json(tokens);
+  sendSession(res, tokens);
 });
 
 // מחליף אסימון רענון תקף בזוג אסימונים חדש.
@@ -119,8 +117,7 @@ authRouter.post('/refresh', limit(30), async (req, res) => {
   if (!token) throw unauthorized('Refresh token is required');
 
   const tokens = await authService.refresh(token);
-  setRefreshCookie(res, tokens.refreshToken);
-  res.json(tokens);
+  sendSession(res, tokens);
 });
 
 // יציאה: מבטל את אסימון הרענון.
@@ -132,9 +129,10 @@ authRouter.post('/logout', async (req, res) => {
   res.status(204).end();
 });
 
-// יוצר אסימון חד-פעמי לאיפוס סיסמה.
+// מבקש קישור לאיפוס סיסמה. התשובה זהה לכל אימייל, קיים או לא.
 authRouter.post('/forgot-password', limit(3), async (req, res) => {
-  res.json(await authService.forgotPassword(parse(forgotPasswordSchema, req.body)));
+  await authService.forgotPassword(parse(forgotPasswordSchema, req.body));
+  res.json({ sent: true });
 });
 
 // קובע סיסמה חדשה לפי אסימון האיפוס.
@@ -146,8 +144,7 @@ authRouter.post('/reset-password', limit(5), async (req, res) => {
 // שינוי סיסמה למשתמש מחובר, וביטול שאר החיבורים שלו.
 authRouter.post('/change-password', limit(5), requireAuth, async (req, res) => {
   const tokens = await authService.changePassword(req.user, parse(changePasswordSchema, req.body));
-  setRefreshCookie(res, tokens.refreshToken);
-  res.json(tokens);
+  sendSession(res, tokens);
 });
 
 // מבטל את כל אסימוני הרענון של משתמש.

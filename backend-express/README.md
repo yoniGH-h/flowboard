@@ -60,6 +60,8 @@ A few things I think are worth explaining:
 - **Transactions.** `inTransaction(fn)` in `db.js` runs everything inside `fn` as one transaction. It uses `AsyncLocalStorage`, so any service function that is called inside joins the same transaction without me passing `tx` around. If something fails, everything is rolled back.
 - **afterCommit.** Things like Socket.IO notifications are queued with `afterCommit()` and only run after the transaction is saved. This way users never get a notification about a change that was rolled back.
 - **Real time.** `realtime/socket.js` checks the JWT when a socket connects and puts each user in their own room. Services call `emitToUser(userId, ...)` to send them events.
+- **Sessions.** The refresh token is only sent in an httpOnly cookie, works once, and is replaced on every refresh. All the tokens from one sign-in share a `familyId`: if an old token is used again later, that whole session is ended, because someone may have copied it.
+- **WIP limit.** Checking the limit and moving the task happen in one transaction that locks the column row (`FOR UPDATE`, in `tasks/board-rules.js`). Without the lock, two people moving a card at the same moment could both pass the check.
 - **Background jobs.** `server.js` also runs two timers: an automation scan every 15 minutes, and a risk score snapshot every hour (used for the risk trend chart).
 
 ## Folder structure
@@ -70,7 +72,7 @@ backend-express/
     schema.prisma        the database structure
     migrations/          the SQL files that build the database (prisma migrate deploy)
     seed.js              demo data
-  test/                  permission, Decision Center and transaction tests
+  test/                  permission, Decision Center, security and transaction tests
   src/
     server.js            entry point: HTTP server + Socket.IO + background jobs
     app.js               the Express app: global middleware and all the /api routes
@@ -83,7 +85,7 @@ backend-express/
       catalog.js         all the permissions, the default for each role, and each permission's scope
       effective.js       calculates the user's actual permissions (3 layers)
     realtime/socket.js   Socket.IO: authenticates connections, emitToUser()
-    utils/               HTTP errors, zod validation, role levels, slugify
+    utils/               HTTP errors, zod validation, role levels, slugify, mailer.js (reset link)
     modules/             one folder per topic
       auth/              sign up, join an organization, sign in, token refresh, password reset
       users/             profile, managing users in the organization
@@ -176,5 +178,6 @@ Setup: on https://marketplace.zoom.us create a **Server-to-Server OAuth** app wi
 ## Notes
 
 - Database: `flowboard_express` on the local PostgreSQL (port 5433).
+- If the server runs behind a proxy (like on Render), set `TRUST_PROXY` to the number of proxies, so the rate limit sees each user's real address.
 - Attachments are saved on the local disk in `uploads/`.
 - There's no Swagger page. Every URL is defined in its module's `*.routes.js` file.

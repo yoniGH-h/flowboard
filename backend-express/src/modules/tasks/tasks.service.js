@@ -1,11 +1,12 @@
 // לוגיקת המשימות.
 // חלקים עיקריים: היקף וגישה, יצירה וקריאה ועדכון ומחיקה, הזזה בלוח, שיוך, תלויות.
 
-import { prisma } from '../../db.js';
+import { inTransaction, prisma } from '../../db.js';
 import { conflict, forbidden, notFound } from '../../utils/httpError.js';
 import { recordAudit } from '../audit-log/audit-log.service.js';
 import { handleSubtaskCompleted, handleTaskMoved } from '../automation-rules/automation-rules.service.js';
 import { createNotification } from '../notifications/notifications.service.js';
+import { assertColumnHasRoom, refreshProjectProgress } from './board-rules.js';
 import { recordStatusChange } from './status-history.js';
 import {
   assertAccessible,
@@ -129,23 +130,27 @@ export async function create(actor, dto) {
     if (!parent) throw notFound('Parent task not found in this project');
   }
 
-  const task = await prisma.task.create({
-    data: {
-      projectId: dto.projectId,
-      columnId: dto.columnId,
-      title: dto.title,
-      description: dto.description ?? '',
-      assigneeId: dto.assigneeId,
-      creatorId: actor.userId,
-      priority: dto.priority ?? 'MEDIUM',
-      startDate: dto.startDate ?? null,
-      dueDate: dto.dueDate ?? null,
-      estimatedHours: dto.estimatedHours,
-      parentTaskId: dto.parentTaskId,
-      labels: dto.labelIds ? { create: dto.labelIds.map((labelId) => ({ labelId })) } : undefined,
-    },
-    include: TASK_INCLUDE,
+  const task = await inTransaction(async () => {
+    await assertColumnHasRoom(column.id);
+    return prisma.task.create({
+      data: {
+        projectId: dto.projectId,
+        columnId: dto.columnId,
+        title: dto.title,
+        description: dto.description ?? '',
+        assigneeId: dto.assigneeId,
+        creatorId: actor.userId,
+        priority: dto.priority ?? 'MEDIUM',
+        startDate: dto.startDate ?? null,
+        dueDate: dto.dueDate ?? null,
+        estimatedHours: dto.estimatedHours,
+        parentTaskId: dto.parentTaskId,
+        labels: dto.labelIds ? { create: dto.labelIds.map((labelId) => ({ labelId })) } : undefined,
+      },
+      include: TASK_INCLUDE,
+    });
   });
+  await refreshProjectProgress(task.projectId);
 
   await logActivity(task.id, actor.userId, 'TASK_CREATED', `Created task "${task.title}"`);
   await recordStatusChange({ taskId: task.id, projectId: task.projectId, fromColumn: null, toColumn: column, actorId: actor.userId });
@@ -282,6 +287,7 @@ export async function setArchived(actor, id, archived) {
   await assertProjectPermission(actor, task.projectId, 'tasks.manage');
 
   const updated = await prisma.task.update({ where: { id }, data: { archived }, include: TASK_INCLUDE });
+  await refreshProjectProgress(task.projectId);
   await recordAudit({
     organizationId: actor.organizationId,
     actorId: actor.userId,
@@ -301,6 +307,7 @@ export async function remove(actor, id) {
   await assertProjectPermission(actor, task.projectId, 'tasks.manage');
 
   await prisma.task.delete({ where: { id } });
+  await refreshProjectProgress(task.projectId);
   await recordAudit({
     organizationId: actor.organizationId,
     actorId: actor.userId,
@@ -342,16 +349,6 @@ export async function move(actor, id, dto) {
   });
   if (!targetColumn) throw notFound('Column not found on this project board');
 
-  // מגבלת WIP = המספר המרבי של כרטיסים שמותר בעמודה בו-זמנית.
-  if (targetColumn.wipLimit) {
-    const currentCount = await prisma.task.count({
-      where: { columnId: targetColumn.id, archived: false, id: { not: id } },
-    });
-    if (currentCount >= targetColumn.wipLimit) {
-      throw conflict(`"${targetColumn.name}" is at its WIP limit (${targetColumn.wipLimit})`);
-    }
-  }
-
   const wasDone = task.column.category === 'DONE';
   const willBeDone = targetColumn.category === 'DONE';
 
@@ -365,15 +362,20 @@ export async function move(actor, id, dto) {
     }
   }
 
-  const updated = await prisma.task.update({
-    where: { id },
-    data: {
-      columnId: dto.columnId,
-      // כניסה ל-Done קובעת את completedAt; יציאה מ-Done מרוקנת אותו.
-      completedAt: willBeDone && !wasDone ? new Date() : !willBeDone ? null : undefined,
-    },
-    include: TASK_INCLUDE,
+  // בדיקת מגבלת ה-WIP והכתיבה הן פעולה אחת, כדי ששתי הזזות באותו רגע לא יעקפו אותה.
+  const updated = await inTransaction(async () => {
+    await assertColumnHasRoom(targetColumn.id, id);
+    return prisma.task.update({
+      where: { id },
+      data: {
+        columnId: dto.columnId,
+        // כניסה ל-Done קובעת את completedAt; יציאה מ-Done מרוקנת אותו.
+        completedAt: willBeDone && !wasDone ? new Date() : !willBeDone ? null : undefined,
+      },
+      include: TASK_INCLUDE,
+    });
   });
+  await refreshProjectProgress(task.projectId);
 
   await logActivity(id, actor.userId, 'TASK_STATUS_CHANGED', `Moved from "${task.column.name}" to "${targetColumn.name}"`);
   if (task.columnId !== targetColumn.id) {

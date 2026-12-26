@@ -22,15 +22,23 @@ const refreshClient = axios.create({ baseURL, withCredentials: true });
 
 let refreshPromise = null;
 
+// מריץ את הפעולה בלשונית אחת בכל פעם (Web Locks), כי כל הלשוניות חולקות עוגיית רענון אחת.
+function withRefreshLock(fn) {
+  return navigator.locks ? navigator.locks.request('flowboard-refresh', fn) : fn();
+}
+
 // מבקש אסימון גישה חדש בעזרת עוגיית הרענון.
-async function refreshAccessToken() {
+async function refreshAccessToken(failedToken) {
   if (!refreshPromise) {
-    refreshPromise = refreshClient
-      .post('/auth/refresh', {})
-      .then((res) => {
-        setTokens(res.data);
-        return res.data.accessToken;
-      })
+    refreshPromise = withRefreshLock(async () => {
+      // לשונית אחרת כבר רעננה בזמן שחיכינו - משתמשים באסימון שלה.
+      const current = getAccessToken();
+      if (current && current !== failedToken) return current;
+
+      const res = await refreshClient.post('/auth/refresh', {});
+      setTokens(res.data);
+      return res.data.accessToken;
+    })
       .catch(() => {
         clearTokens();
         return null;
@@ -50,7 +58,8 @@ http.interceptors.response.use(
 
     if (error.response?.status === 401 && config && !config._retried && !isAuthRoute) {
       config._retried = true;
-      const newToken = await refreshAccessToken();
+      const failedToken = String(config.headers.get('Authorization') ?? '').replace('Bearer ', '');
+      const newToken = await refreshAccessToken(failedToken);
       if (newToken) {
         config.headers.set('Authorization', `Bearer ${newToken}`);
         return http(config);

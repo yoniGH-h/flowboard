@@ -306,7 +306,6 @@ const PROJECTS = [
     members: ['daniel', 'priya', 'marcus', 'lena'],
     startOffset: -90,
     targetOffset: 30,
-    progress: 62,
     archived: false,
     riskScore: 28,
     riskLevel: 'LOW',
@@ -328,7 +327,6 @@ const PROJECTS = [
     members: ['ava', 'priya', 'marcus'],
     startOffset: -70,
     targetOffset: 10,
-    progress: 38,
     archived: false,
     riskScore: 68,
     riskLevel: 'HIGH',
@@ -350,7 +348,6 @@ const PROJECTS = [
     members: ['daniel', 'marcus'],
     startOffset: 5,
     targetOffset: 95,
-    progress: 6,
     archived: false,
     riskScore: 15,
     riskLevel: 'LOW',
@@ -372,7 +369,6 @@ const PROJECTS = [
     members: ['ava', 'lena'],
     startOffset: -160,
     targetOffset: -40,
-    progress: 100,
     archived: true,
     riskScore: 5,
     riskLevel: 'LOW',
@@ -394,7 +390,6 @@ const PROJECTS = [
     members: ['tomas', 'nadia', 'ethan'],
     startOffset: -50,
     targetOffset: 40,
-    progress: 45,
     archived: false,
     riskScore: 34,
     riskLevel: 'MEDIUM',
@@ -416,7 +411,6 @@ const PROJECTS = [
     members: ['tomas', 'nadia'],
     startOffset: -30,
     targetOffset: 120,
-    progress: 12,
     archived: false,
     riskScore: 22,
     riskLevel: 'LOW',
@@ -438,7 +432,6 @@ const PROJECTS = [
     members: ['olivia', 'ravi', 'james'],
     startOffset: -60,
     targetOffset: 45,
-    progress: 55,
     archived: false,
     riskScore: 30,
     riskLevel: 'LOW',
@@ -460,7 +453,6 @@ const PROJECTS = [
     members: ['ava', 'sofia', 'chloe'],
     startOffset: 10,
     targetOffset: 100,
-    progress: 8,
     archived: false,
     riskScore: 12,
     riskLevel: 'LOW',
@@ -482,7 +474,6 @@ const PROJECTS = [
     members: ['olivia', 'ravi'],
     startOffset: -120,
     targetOffset: -20,
-    progress: 100,
     archived: true,
     riskScore: 4,
     riskLevel: 'LOW',
@@ -504,7 +495,6 @@ const PROJECTS = [
     members: ['amara', 'isabella', 'felix'],
     startOffset: -40,
     targetOffset: 50,
-    progress: 40,
     archived: false,
     riskScore: 33,
     riskLevel: 'MEDIUM',
@@ -526,7 +516,6 @@ const PROJECTS = [
     members: ['grace', 'tomas'],
     startOffset: 15,
     targetOffset: 110,
-    progress: 5,
     archived: false,
     riskScore: 10,
     riskLevel: 'LOW',
@@ -548,7 +537,6 @@ const PROJECTS = [
     members: ['maya', 'ben', 'zara', 'leo'],
     startOffset: -55,
     targetOffset: 25,
-    progress: 48,
     archived: false,
     riskScore: 45,
     riskLevel: 'MEDIUM',
@@ -570,7 +558,6 @@ const PROJECTS = [
     members: ['maya', 'ben'],
     startOffset: -35,
     targetOffset: 5,
-    progress: 20,
     archived: false,
     riskScore: 60,
     riskLevel: 'HIGH',
@@ -788,6 +775,9 @@ async function main() {
   const projectIds = new Map();
   const columnIds = new Map();
   for (const p of PROJECTS) {
+    // אותה נוסחה כמו ב-board-rules.js: כמה מהמשימות הושלמו.
+    const own = TASKS.filter((t) => t.project === p.key);
+    p.progress = own.length ? Math.round((own.filter((t) => t.completedOffset !== null).length / own.length) * 100) : 0;
     const project = await prisma.project.create({
       data: {
         organizationId: orgIds.get(p.org),

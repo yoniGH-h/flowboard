@@ -12,9 +12,10 @@
 // פעולות:
 //   NOTIFY_ASSIGNEE_AND_MANAGER, CREATE_NOTIFICATION, MOVE_TO_COLUMN, ASSIGN_TO_USER
 import { Prisma } from '@prisma/client';
-import { prisma } from '../../db.js';
+import { inTransaction, prisma } from '../../db.js';
 import { notFound } from '../../utils/httpError.js';
 import { createNotification } from '../notifications/notifications.service.js';
+import { assertColumnHasRoom, refreshProjectProgress } from '../tasks/board-rules.js';
 import { recordStatusChange } from '../tasks/status-history.js';
 
 const DUE_SOON_WINDOW_DAYS = 2;
@@ -228,7 +229,11 @@ async function executeActionBody(rule, task) {
       });
       if (reviewColumn && reviewColumn.id !== task.columnId) {
         const fromColumn = await prisma.boardColumn.findUnique({ where: { id: task.columnId } });
-        await prisma.task.update({ where: { id: task.id }, data: { columnId: reviewColumn.id } });
+        await inTransaction(async () => {
+          await assertColumnHasRoom(reviewColumn.id, task.id);
+          await prisma.task.update({ where: { id: task.id }, data: { columnId: reviewColumn.id, completedAt: null } });
+        });
+        await refreshProjectProgress(task.projectId);
         await recordStatusChange({ taskId: task.id, projectId: task.projectId, fromColumn, toColumn: reviewColumn });
       }
       break;

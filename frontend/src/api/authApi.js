@@ -57,8 +57,11 @@ export async function signUpJoinOrganization(input) {
 
 // מבקש איפוס סיסמה.
 export async function requestPasswordReset(email) {
-  const { data } = await http.post('/auth/forgot-password', { email });
-  return { sent: true, resetToken: data.resetToken };
+  try {
+    await http.post('/auth/forgot-password', { email });
+  } catch (error) {
+    throw new Error(getErrorMessage(error, 'Unable to request a password reset.'), { cause: error });
+  }
 }
 
 // קובע סיסמה חדשה לפי אסימון האיפוס.

@@ -34,6 +34,9 @@ export const config = {
   uploadsDir: path.resolve(ROOT, process.env.UPLOADS_DIR ?? './uploads'),
   maxUploadSizeMb: Number(process.env.MAX_UPLOAD_SIZE_MB ?? 10),
   isProduction: process.env.NODE_ENV === 'production',
+  // כמה שרתי proxy עומדים לפני השרת. בלי זה, מאחורי proxy כל המשתמשים נראים
+  // ככתובת אחת ומתחלקים באותה מגבלת קצב. מקומית אין proxy, ולכן 0.
+  trustProxy: Number(process.env.TRUST_PROXY ?? 0),
   // RATE_LIMIT=off רק בבדיקות הדפדפן האוטומטיות, שמריצות הרבה תרחישים בדקה
   // מאותה כתובת. בכל מצב אחר המגבלה פעילה.
   rateLimitEnabled: process.env.RATE_LIMIT !== 'off',

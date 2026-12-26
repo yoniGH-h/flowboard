@@ -1,23 +1,34 @@
 // לוגיקת ההתחברות.
 // חלקים עיקריים: הרשמה, כניסה ונעילת חשבון, רענון ויציאה, שינוי ואיפוס סיסמה, הנפקת אסימונים.
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { config } from '../../config.js';
-import { prisma } from '../../db.js';
+import { inTransaction, prisma } from '../../db.js';
 import { badRequest, conflict, unauthorized } from '../../utils/httpError.js';
 import { slugify } from '../../utils/slugify.js';
+import { sendPasswordResetLink } from '../../utils/mailer.js';
 import { recordAudit } from '../audit-log/audit-log.service.js';
 
 const PASSWORD_SALT_ROUNDS = 12;
 const RESET_TOKEN_TTL_MS = 15 * 60 * 1000;
 const MAX_FAILED_LOGIN_ATTEMPTS = 5;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
+// שתי לשוניות יכולות לשלוח את אותו אסימון רענון כמעט יחד. שימוש חוזר בתוך
+// החלון הזה רק נדחה; אחריו הוא נחשב לסימן שהאסימון נגנב.
+const REFRESH_REUSE_GRACE_MS = 10 * 1000;
+const SIGN_IN_FAILED = 'Invalid email or password, or the account is temporarily locked';
+// סיסמה מוצפנת שאף אחד לא מכיר, להשוואה כשהאימייל לא קיים.
+const UNKNOWN_USER_HASH = bcrypt.hashSync(randomBytes(16).toString('hex'), PASSWORD_SALT_ROUNDS);
 const AVATAR_COLORS = ['#2563EB', '#7C3AED', '#DB2777', '#059669', '#D97706', '#DC2626'];
 
 // בוחר צבע אקראי לאווטאר.
 const randomAvatarColor = () => AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
+
+// גיבוב לאסימונים אקראיים וארוכים. bcrypt מתאים לסיסמאות, אבל הוא קורא רק את
+// 72 הבתים הראשונים, ואסימון JWT ארוך מזה.
+const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 
 // הרשמה: יוצר ארגון חדש ואת המשתמש הראשון שלו כמנהל הארגון.
 export async function signUp(dto) {
@@ -131,24 +142,23 @@ export async function signIn(dto) {
     include: { roles: { include: { role: true } } },
   });
 
-  if (user?.lockedUntil && user.lockedUntil > new Date()) {
-    throw unauthorized('Account temporarily locked. Try again later');
-  }
+  // משווים סיסמה גם כשהאימייל לא קיים או כשהחשבון נעול, כדי שזמן התשובה לא יסגיר את זה.
+  const passwordMatches = await bcrypt.compare(dto.password, user?.passwordHash ?? UNKNOWN_USER_HASH);
+  const locked = Boolean(user?.lockedUntil && user.lockedUntil > new Date());
 
-  if (!user || !(await bcrypt.compare(dto.password, user.passwordHash))) {
+  if (!user || locked || !passwordMatches) {
     // נועלים את החשבון ל-15 דקות אחרי 5 סיסמאות שגויות ברצף.
-    if (user) {
-      const attempts = (user.failedLoginAttempts ?? 0) + 1;
-      await prisma.user.update({
+    if (user && !locked) {
+      const { failedLoginAttempts } = await prisma.user.update({
         where: { id: user.id },
-        data: {
-          failedLoginAttempts: attempts,
-          lockedUntil: attempts >= MAX_FAILED_LOGIN_ATTEMPTS ? new Date(Date.now() + LOGIN_LOCK_MS) : null,
-        },
+        data: { failedLoginAttempts: { increment: 1 } },
       });
+      if (failedLoginAttempts >= MAX_FAILED_LOGIN_ATTEMPTS) {
+        await prisma.user.update({ where: { id: user.id }, data: { lockedUntil: new Date(Date.now() + LOGIN_LOCK_MS) } });
+      }
     }
-    // אותה הודעה בין אם האימייל קיים ובין אם לא, כדי שאי אפשר יהיה לגלות כך חשבונות.
-    throw unauthorized('Invalid email or password');
+    // אותה הודעה בכל המקרים, כדי שאי אפשר יהיה לגלות כך אילו חשבונות קיימים.
+    throw unauthorized(SIGN_IN_FAILED);
   }
   if (user.status !== 'ACTIVE') {
     throw unauthorized('This account is not active');
@@ -184,10 +194,21 @@ export async function refresh(refreshToken) {
   }
 
   const stored = await prisma.refreshToken.findUnique({ where: { id: payload.jti } });
-  if (!stored || stored.revokedAt || stored.expiresAt < new Date() || stored.userId !== payload.sub) {
+  if (!stored || stored.userId !== payload.sub || stored.tokenHash !== hashToken(refreshToken)) {
     throw unauthorized('Invalid or expired refresh token');
   }
-  if (!(await bcrypt.compare(refreshToken, stored.tokenHash))) {
+  if (stored.revokedAt) {
+    // אסימון שכבר הוחלף חזר: או שהמשתמש או שגנב מחזיק עותק ישן. מנתקים את
+    // כל השרשרת של אותה כניסה. מכשירים אחרים של המשתמש לא מושפעים.
+    if (Date.now() - stored.revokedAt.getTime() > REFRESH_REUSE_GRACE_MS) {
+      await prisma.refreshToken.updateMany({
+        where: { familyId: stored.familyId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
+    throw unauthorized('Invalid or expired refresh token');
+  }
+  if (stored.expiresAt < new Date()) {
     throw unauthorized('Invalid or expired refresh token');
   }
 
@@ -199,14 +220,22 @@ export async function refresh(refreshToken) {
     throw unauthorized('Account is no longer active');
   }
 
-  await prisma.refreshToken.update({ where: { id: stored.id }, data: { revokedAt: new Date() } });
+  return inTransaction(async () => {
+    // התנאי revokedAt: null בתוך העדכון עצמו: משתי בקשות באותו רגע רק אחת מצליחה.
+    const { count } = await prisma.refreshToken.updateMany({
+      where: { id: stored.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    if (count === 0) throw unauthorized('Invalid or expired refresh token');
 
-  return issueSession(
-    user.id,
-    user.email,
-    user.organizationId,
-    user.roles.map((r) => r.role.name),
-  );
+    return issueSession(
+      user.id,
+      user.email,
+      user.organizationId,
+      user.roles.map((r) => r.role.name),
+      stored.familyId,
+    );
+  });
 }
 
 // יציאה: מבטל את אסימון הרענון.
@@ -256,24 +285,22 @@ export async function revokeAllSessions(userId) {
   });
 }
 
-// יוצר אסימון חד-פעמי לאיפוס סיסמה.
+// יוצר אסימון חד-פעמי לאיפוס סיסמה ושולח אותו רק לבעל האימייל.
+// לא מחזיר כלום, כדי לא לחשוף אם האימייל קיים.
 export async function forgotPassword(dto) {
   const user = await prisma.user.findUnique({ where: { email: dto.email } });
-  if (!user) {
-    return {}; // לא לחשוף אם האימייל קיים.
-  }
+  if (!user) return;
 
   const rawToken = randomBytes(32).toString('hex');
   await prisma.user.update({
     where: { id: user.id },
     data: {
-      passwordResetTokenHash: await bcrypt.hash(rawToken, PASSWORD_SALT_ROUNDS),
+      passwordResetTokenHash: hashToken(rawToken),
       passwordResetExpiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MS),
     },
   });
-  await revokeAllSessions(user.id);
 
-  return { resetToken: `${user.id}.${rawToken}` };
+  sendPasswordResetLink(user.email, `${user.id}.${rawToken}`);
 }
 
 // קובע סיסמה חדשה לפי אסימון האיפוס.
@@ -289,44 +316,50 @@ export async function resetPassword(dto) {
     !user.passwordResetTokenHash ||
     !user.passwordResetExpiresAt ||
     user.passwordResetExpiresAt < new Date() ||
-    !(await bcrypt.compare(rawToken, user.passwordResetTokenHash))
+    user.passwordResetTokenHash !== hashToken(rawToken)
   ) {
     throw badRequest('Invalid or expired reset token');
   }
 
-  await prisma.user.update({
-    where: { id: user.id },
-    data: {
-      passwordHash: await bcrypt.hash(dto.newPassword, PASSWORD_SALT_ROUNDS),
-      passwordResetTokenHash: null,
-      passwordResetExpiresAt: null,
-    },
-  });
+  const passwordHash = await bcrypt.hash(dto.newPassword, PASSWORD_SALT_ROUNDS);
+  await inTransaction(async () => {
+    // האסימון הוא חלק מהתנאי, ולכן הוא עובד פעם אחת גם אם נשלח פעמיים יחד.
+    const { count } = await prisma.user.updateMany({
+      where: { id: user.id, passwordResetTokenHash: user.passwordResetTokenHash },
+      data: {
+        passwordHash,
+        passwordResetTokenHash: null,
+        passwordResetExpiresAt: null,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      },
+    });
+    if (count === 0) throw badRequest('Invalid or expired reset token');
 
-  await recordAudit({
-    organizationId: user.organizationId,
-    actorId: user.id,
-    action: 'PASSWORD_RESET',
-    entityType: 'User',
-    entityId: user.id,
+    // מי שהיה מחובר עם הסיסמה הישנה צריך להתחבר מחדש.
+    await revokeAllSessions(user.id);
+    await recordAudit({
+      organizationId: user.organizationId,
+      actorId: user.id,
+      action: 'PASSWORD_RESET',
+      entityType: 'User',
+      entityId: user.id,
+    });
   });
 }
 
-// מנפיק אסימון גישה ואסימון רענון.
-async function issueSession(userId, email, organizationId, roles) {
+// מנפיק אסימון גישה ואסימון רענון. כניסה חדשה פותחת משפחה חדשה, ורענון ממשיך את הקיימת.
+async function issueSession(userId, email, organizationId, roles, familyId = randomUUID()) {
   const accessToken = jwt.sign({ sub: userId, email, organizationId, roles }, config.jwt.accessSecret, {
     expiresIn: config.jwt.accessTtl,
   });
 
-  const row = await prisma.refreshToken.create({
-    data: { userId, tokenHash: 'pending', expiresAt: refreshExpiryDate() },
-  });
-  const refreshToken = jwt.sign({ sub: userId, jti: row.id }, config.jwt.refreshSecret, {
+  const id = randomUUID();
+  const refreshToken = jwt.sign({ sub: userId, jti: id }, config.jwt.refreshSecret, {
     expiresIn: config.jwt.refreshTtl,
   });
-  await prisma.refreshToken.update({
-    where: { id: row.id },
-    data: { tokenHash: await bcrypt.hash(refreshToken, PASSWORD_SALT_ROUNDS) },
+  await prisma.refreshToken.create({
+    data: { id, userId, familyId, tokenHash: hashToken(refreshToken), expiresAt: refreshExpiryDate() },
   });
 
   return { accessToken, refreshToken };
