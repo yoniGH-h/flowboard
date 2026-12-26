@@ -16,11 +16,12 @@
     "test": "node --test",
     "test:permissions": "node test/permissions.smoke.mjs",
     "test:planning": "node test/planning.smoke.mjs",
-    "test:transaction": "node test/transaction.smoke.mjs"
+    "test:transaction": "node test/transaction.smoke.mjs",
+    "test:security": "node test/security.smoke.mjs"
   },
   "dependencies": {
-    "@prisma/adapter-pg": "^7.10.0",
-    "@prisma/client": "7.10.0",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "7.10.1",
     "bcrypt": "^6.0.0",
     "compression": "^1.8.1",
     "cookie-parser": "^1.4.7",
@@ -32,7 +33,7 @@
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.0.2",
     "pg": "^8.23.0",
-    "prisma": "7.10.0",
+    "prisma": "7.10.1",
     "socket.io": "^4.8.3",
     "zod": "^4.1.0"
   },
