@@ -29,7 +29,7 @@ services:
           property: connectionString
       # הבקשות מגיעות דרך ה-proxy של Render, וכתובת הלקוח נמצאת ב-X-Forwarded-For.
       - key: TRUST_PROXY
-        value: "1"
+        value: "3"
       # שני הסודות נוצרים אוטומטית על ידי Render.
       - key: JWT_ACCESS_SECRET
         generateValue: true
